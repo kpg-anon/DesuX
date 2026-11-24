@@ -8,10 +8,11 @@ const RELAY_REQUESTS_KEY = 'desux-relay-requests';
 const RELAY_HELPER_KEY = 'desux-relay-helper';
 const RELAY_CLOSE_KEY = 'desux-relay-close';
 const RELAY_CHECK_KEY = 'desux-relay-check';
+const RELAY_PROBE_KEY = 'desux-relay-probe';
 const RELAY_RESPONSE_PREFIX = 'desux-relay-response:';
 const RELAY_HELPER_PATH = '/desux-helper';
 const RELAY_CHECK_WAIT_MS = 5 * 60 * 1000;
-const RELAY_CHECK_POLL_MS = 4000;
+const RELAY_PROBE_GAP_MS = 1500;
 const RELAY_HEARTBEAT_MS = 4000;
 const RELAY_HELPER_STALE_MS = 15000;
 const RELAY_TIMEOUT_MS = 45000;
@@ -77,9 +78,10 @@ function runRelayHelper() {
     // No clearance yet (or it ran out). Cloudflare's check needs a person: in a background tab nobody sees it, and
     // it often asks for a click. So while it is pending:
     // - RELAY_CHECK_KEY tells the desuarchive.org tabs, which offer to open the file in a foreground tab;
-    // - the check also runs in a frame here, so it can be passed in this tab too;
-    // - a HEAD request every few seconds notices the cookie, wherever the check was passed: every tab on the file
-    //   host shares it.
+    // - while this tab is in the foreground, the check also runs in a frame here;
+    // - nothing else is sent to the file host. Every request that meets the check gets a new check page, and with
+    //   some proxy setups the check the user is looking at then starts over before its box can be clicked. So the cookie is looked for with one HEAD request only when the user comes back from the
+    //   check: when a desuarchive.org tab (RELAY_PROBE_KEY) or this tab is shown again.
     // One check at a time; every request that met the check waits for it.
     const getClearance = (url) => {
         if (clearing) {
@@ -88,62 +90,104 @@ function runRelayHelper() {
 
         clearing = new Promise((resolve) => {
             GM_setValue(RELAY_CHECK_KEY, { url, t: Date.now() });
-            status.textContent = 'Cloudflare asks for a check before it sends these files. Pass it in the frame below, '
-                + 'or in the tab that the bar on desuarchive.org opens.';
+            status.textContent = 'Cloudflare asks for a check before it sends these files. Pass it in the tab that the '
+                + 'bar on desuarchive.org opens, or here: while this tab is open, the check is shown below.';
 
-            const frame = document.createElement('iframe');
-            frame.style.cssText = 'display: block; width: 640px; max-width: 100%; height: 480px; border: 1px solid #555;';
+            let frame = null;
             let probing = false;
+            let lastProbeAt = 0;
             let finished = false;
+
+            const hideFrame = () => {
+                if (frame) {
+                    frame.remove();
+                    frame = null;
+                }
+            };
+            const showFrame = () => {
+                if (frame || finished) {
+                    return;
+                }
+                frame = document.createElement('iframe');
+                frame.style.cssText = 'display: block; width: 640px; max-width: 100%; height: 480px; border: 1px solid #555;';
+                const shown = frame;
+                frame.addEventListener('load', () => {
+                    let type = '';
+                    try {
+                        type = shown.contentDocument.contentType || '';
+                    } catch (error) {
+                        // Not readable: still the check page.
+                    }
+                    if (/^(?:image|video|audio)\//.test(type)) {
+                        done(true);
+                    }
+                });
+                frame.src = url;
+                document.body.appendChild(frame);
+            };
+            // One HEAD request for the file. Not while the frame is shown: its own load event reports a passed check,
+            // and a request now would replace the check in it.
+            const probe = async () => {
+                if (probing || finished || frame || Date.now() - lastProbeAt < RELAY_PROBE_GAP_MS) {
+                    return false;
+                }
+                probing = true;
+                lastProbeAt = Date.now();
+                try {
+                    const response = await pageFetch(url, { method: 'HEAD', credentials: 'include', cache: 'no-store' });
+                    if (response.ok) {
+                        done(true);
+                        return true;
+                    }
+                } catch (error) {
+                    // A network error: tried again the next time the user comes back.
+                } finally {
+                    probing = false;
+                }
+                return false;
+            };
+            const onVisibilityChange = async () => {
+                if (document.visibilityState !== 'visible') {
+                    hideFrame();
+                    return;
+                }
+                // The check may have been passed in another tab meanwhile.
+                if (!(await probe()) && !finished && document.visibilityState === 'visible') {
+                    showFrame();
+                }
+            };
+            const probeListener = GM_addValueChangeListener(RELAY_PROBE_KEY, () => probe());
+
             const done = (passed) => {
                 if (finished) {
                     return;
                 }
                 finished = true;
                 window.clearTimeout(timer);
-                window.clearInterval(poll);
-                frame.remove();
+                document.removeEventListener('visibilitychange', onVisibilityChange);
+                GM_removeValueChangeListener(probeListener);
+                hideFrame();
                 status.textContent = idleText;
                 GM_deleteValue(RELAY_CHECK_KEY);
                 clearing = null;
                 resolve(passed);
             };
             const timer = window.setTimeout(() => done(false), RELAY_CHECK_WAIT_MS);
-            const poll = window.setInterval(async () => {
-                if (probing) {
-                    return;
-                }
-                probing = true;
-                try {
-                    const probe = await pageFetch(url, { method: 'HEAD', credentials: 'include', cache: 'no-store' });
-                    if (probe.ok) {
-                        done(true);
-                    }
-                } catch (error) {
-                    // A network error: try again on the next tick.
-                } finally {
-                    probing = false;
-                }
-            }, RELAY_CHECK_POLL_MS);
-            frame.addEventListener('load', () => {
-                let type = '';
-                try {
-                    type = frame.contentDocument.contentType || '';
-                } catch (error) {
-                    // Not readable: still the check page.
-                }
-                if (/^(?:image|video|audio)\//.test(type)) {
-                    done(true);
-                }
-            });
-            frame.src = url;
-            document.body.appendChild(frame);
+            document.addEventListener('visibilitychange', onVisibilityChange);
+            if (document.visibilityState === 'visible') {
+                showFrame();
+            }
         });
 
         return clearing;
     };
 
     const fetchFile = async (url) => {
+        // A request during the check would meet it too, and could make the check the user is looking at start over.
+        if (clearing && !(await clearing)) {
+            throw new Error('the Cloudflare check was not passed');
+        }
+
         let response = await pageFetch(url, { credentials: 'include' });
         if (response.status === 403) {
             console.info('desuX helper: Cloudflare check for', url);
@@ -247,7 +291,19 @@ function getRelayPrefix(url) {
 }
 
 function isMediaBlocked(url) {
-    return isRelayableUrl(url) && relayBlockedPrefixes.has(getRelayPrefix(url));
+    if (!isRelayableUrl(url)) {
+        return false;
+    }
+
+    const prefix = getRelayPrefix(url);
+    if (relayBlockedPrefixes.has(prefix)) {
+        return true;
+    }
+
+    // While the helper waits for a check on this board, a direct request would meet the check again, and could make
+    // the check the user is passing start over. Such files go to the helper, which holds them until the check is done.
+    const check = getRelayCheck();
+    return Boolean(check && isRelayableUrl(check.url) && getRelayPrefix(check.url) === prefix);
 }
 
 function markMediaBlocked(url) {
@@ -286,7 +342,7 @@ function showRelayCheckBar(check) {
 
         const text = document.createElement('span');
         text.textContent = 'DesuX: Cloudflare asks for a check before it sends the full-size files of this board. '
-            + 'Pass it once in a tab; the previews and gallery then load.';
+            + 'Pass it once in a tab, then come back here; the previews and gallery then load.';
 
         const open = document.createElement('button');
         open.type = 'button';
@@ -500,6 +556,16 @@ function initializeMediaRelay() {
 
     GM_addValueChangeListener(RELAY_CHECK_KEY, () => showRelayCheckBar(getRelayCheck()));
     showRelayCheckBar(getRelayCheck());
+
+    // Back from the check tab: ask the helper to look for the cookie. It sends nothing to the file host on its own
+    // while a check is pending.
+    const askHelperToProbe = () => {
+        if (document.visibilityState === 'visible' && getRelayCheck()) {
+            GM_setValue(RELAY_PROBE_KEY, { t: Date.now() });
+        }
+    };
+    document.addEventListener('visibilitychange', askHelperToProbe);
+    window.addEventListener('focus', askHelperToProbe);
 
     // The helper cannot close itself; the tab that opened it can.
     GM_addValueChangeListener(RELAY_CLOSE_KEY, () => {

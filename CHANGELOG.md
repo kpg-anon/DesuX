@@ -2,6 +2,12 @@
 
 All notable changes to `desuX` will be documented here.
 
+## [3.1.3] - 2026-11-24
+
+### Fixed
+
+- With some proxy setups the Cloudflare check for the file host started over again and again, in the tab opened by **Open the check** and in the helper tab's frame, leaving only a moment to click its box. While a check was pending DesuX kept sending requests to the file host: the helper sent a `HEAD` request every 4 seconds, its frame ran a second copy of the check at the same time as the foreground tab, and every newly hovered file was requested directly and again by the helper. Now nothing else is sent to the file host while a check is pending. The helper shows the check in its frame only while the helper tab is in the foreground, holds new requests until the check is done, and sends one `HEAD` request when you come back to a desuarchive.org tab or to the helper tab. Hover previews and `S` downloads on that board go straight to the helper while the check is pending.
+
 ## [3.1.2] - 2026-11-15
 
 ### Fixed
