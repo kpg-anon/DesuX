@@ -128,6 +128,14 @@ What you will notice:
 
 If a preview stays on the spinner, look for the bar at the top of the page. This was built and tested on Firefox with Violentmonkey.
 
+### The Cloudflare check keeps looping
+
+If the check keeps restarting, or its checkbox never lets you through, another userscript may be interfering with it. Scripts that run on every site also run inside Cloudflare's checkbox. DesuX does not.
+
+1. Turn off your userscript manager and open the file in a new tab. If the check passes now, one of your scripts is the cause.
+2. Turn the manager back on and add `*://challenges.cloudflare.com/*` to its blacklist. In Violentmonkey this is under Settings, Blacklist.
+3. If it still loops, also disable your scripts that run on every site for `desuarchive.org` and `desu-usergeneratedcontent.xyz`.
+
 ---
 
 ## Changelog

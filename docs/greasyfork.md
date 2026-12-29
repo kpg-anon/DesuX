@@ -58,3 +58,11 @@ DesuX works around this with one background tab on the file host, titled "DesuX 
 If you do not want the helper tab, switch off "Helper tab for blocked files" in the settings. Files behind the check then do not load.
 
 Built and tested on Firefox with Violentmonkey.
+
+### The Cloudflare check keeps looping
+
+If the check keeps restarting, or its checkbox never lets you through, another userscript may be interfering with it. Scripts that run on every site also run inside Cloudflare's checkbox. DesuX does not.
+
+1. Turn off your userscript manager and open the file in a new tab. If the check passes now, one of your scripts is the cause.
+2. Turn the manager back on and add `*://challenges.cloudflare.com/*` to its blacklist. In Violentmonkey this is under Settings, Blacklist.
+3. If it still loops, also disable your scripts that run on every site for `desuarchive.org` and `desu-usergeneratedcontent.xyz`.
